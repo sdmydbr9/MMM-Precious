@@ -1,0 +1,138 @@
+:root {
+  --precious-width: 300px;
+  --precious-height: 90px;
+}
+
+.precious-container {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.metal-row {
+  width: var(--precious-width);
+  height: var(--precious-height);
+  display: flex;
+  align-items: center;
+  position: relative;
+}
+
+.static-icon-col {
+  flex: 0 0 70px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 5;
+}
+
+.metal-icon {
+  width: 50px;
+  height: 50px;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 6px rgba(0,0,0,0.5));
+}
+
+.carousel-col {
+  flex: 1;
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+}
+
+/* --- ANIMATION LOGIC --- */
+.slide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-end;
+  padding-right: 10px;
+  box-sizing: border-box;
+
+  /* WAITING STATE (Bottom) */
+  transform: translateY(100%);
+  opacity: 0;
+  /* Reset instantly when moving to bottom */
+  transition: none;
+}
+
+.slide.active {
+  /* ACTIVE STATE (Center) */
+  transform: translateY(0);
+  opacity: 1;
+  /* Smooth Slide In */
+  transition: transform 1s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.5s ease-in;
+}
+
+.slide.exit {
+  /* EXIT STATE (Top) */
+  transform: translateY(-100%);
+  opacity: 0;
+  /* Smooth Slide Out */
+  transition: transform 1s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.5s ease-out;
+}
+
+/* Typography */
+.label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+  color: #aaa;
+  margin-bottom: 2px;
+}
+
+.value {
+  font-size: 28px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1;
+  text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+}
+
+.sub-value {
+  font-size: 14px;
+  margin-top: 4px;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+.up { color: #4cd964; }
+.down { color: #ff3b30; }
+
+.graph-slide {
+  justify-content: flex-end; 
+  padding-bottom: 5px;
+}
+
+.graph-info {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 5px;
+  align-items: baseline;
+}
+
+.graph-container {
+  width: 100%;
+  height: 50px;
+  opacity: 0.8;
+}
+
+svg.sparkline {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+path.line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+path.fill {
+  stroke: none;
+}
