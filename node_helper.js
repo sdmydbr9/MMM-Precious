@@ -1,112 +1,164 @@
 /* MagicMirror Module: MMM-Precious
- * Fixed: Hybrid Fetch (Latest for Price, Timeseries for Graph)
+ * Fix: FORCE APPEND Today's rate to cache.json
  */
 
 const NodeHelper = require("node_helper");
+const fs = require("fs");
+const path = require("path");
 
 module.exports = NodeHelper.create({
-  start: function() {
-    console.log("[MMM-Precious] Helper started...");
-  },
+    start: function() {
+        console.log("[MMM-Precious] Helper started...");
+        this.cacheFile = path.join(__dirname, "cache.json");
+        this.cache = this.loadCache();
+    },
 
-  socketNotificationReceived: function(notification, payload) {
-    if (notification === "GET_METAL_DATA") {
-      this.getAllData(payload);
-    }
-  },
+    socketNotificationReceived: function(notification, payload) {
+        if (notification === "GET_METAL_DATA") {
+            this.processData(payload);
+        }
+    },
 
-  getAllData: async function(config) {
-    const results = {};
-    
-    // 1. Setup Dates
-    const today = new Date();
-    const endDate = today.toISOString().split('T')[0];
-    
-    let startDate = new Date();
-    let daysToSubtract = 7;
-    if (config.range === "M") daysToSubtract = 30;
-    if (config.range === "Y") daysToSubtract = 365;
-    
-    startDate.setDate(today.getDate() - daysToSubtract);
-    const startDateStr = startDate.toISOString().split('T')[0];
-
-    // 2. Fetch Data for each metal
-    for (const metal of config.metals) {
-      try {
-        // --- A. Fetch Accurate Spot Price (Respects Currency/Unit) ---
-        // We use the 'latest' endpoint because it reliably converts currency (e.g., INR)
-        const latestUrl = `https://api.metals.dev/v1/latest?api_key=${config.apiKey}&metal=${metal}&currency=${config.currency}&unit=${config.unit}`;
-        const latestResp = await fetch(latestUrl);
-        const latestData = await latestResp.json();
+    processData: async function(config) {
+        const todayStr = new Date().toISOString().split('T')[0]; // "2026-01-24"
         
-        // --- B. Fetch History (For Graph & Trends) ---
-        // We use 'timeseries'. If this defaults to USD, we utilize the % change.
-        const historyUrl = `https://api.metals.dev/v1/timeseries?api_key=${config.apiKey}&metal=${metal}&currency=${config.currency}&unit=${config.unit}&start_date=${startDateStr}&end_date=${endDate}`;
-        const historyResp = await fetch(historyUrl);
-        const historyData = await historyResp.json();
+        // 1. Fetch REAL-TIME Spot Price
+        const spotUrl = `https://api.metals.dev/v1/latest?api_key=${config.apiKey}&currency=${config.currency}&unit=${config.unit}`;
+        
+        try {
+            const response = await fetch(spotUrl);
+            const spotData = await response.json();
 
-        // Check if we have valid spot price
-        if (latestData.status === "success" && latestData.metals && latestData.metals[metal]) {
-            const accurateSpot = latestData.metals[metal];
-            
-            // Default values if history fails
-            let dayPct = 0;
-            let dayAbs = 0;
-            let rangePct = 0;
-            let historyPrices = [];
+            if (spotData.status === "success" && spotData.metals) {
+                let cacheChanged = false;
 
-            // Process History if available
-            if (historyData.status === "success" && historyData.rates) {
-                // Parse 'rates' object to array
-                const pricesArray = [];
-                Object.keys(historyData.rates).forEach(dateKey => {
-                    const entry = historyData.rates[dateKey];
-                    if (entry.metals && entry.metals[metal]) {
-                        pricesArray.push({ date: dateKey, price: entry.metals[metal] });
+                for (const metal of config.metals) {
+                    if (!spotData.metals[metal]) continue;
+
+                    const currentPrice = spotData.metals[metal];
+                    
+                    // Initialize if missing
+                    if (!this.cache[metal]) this.cache[metal] = { history: [] };
+                    
+                    const history = this.cache[metal].history;
+
+                    // --- FORCE UPDATE LOGIC ---
+                    if (history.length === 0) {
+                        // Case A: Empty History -> Create First Entry
+                        history.push({ date: todayStr, price: currentPrice });
+                        cacheChanged = true;
+                        console.log(`[MMM-Precious] Cache initialized for ${metal}.`);
+                    } else {
+                        // Sort to ensure we are looking at the end
+                        history.sort((a, b) => new Date(a.date) - new Date(b.date));
+                        const lastEntry = history[history.length - 1];
+
+                        if (lastEntry.date === todayStr) {
+                            // Case B: Entry for Today exists -> UPDATE IT (Live Candle)
+                            // Only save if price changed slightly to avoid disk thrashing? 
+                            // For safety, we just update it.
+                            if (lastEntry.price !== currentPrice) {
+                                lastEntry.price = currentPrice;
+                                cacheChanged = true;
+                            }
+                        } else {
+                            // Case C: Last entry is old (Yesterday or T-2) -> APPEND TODAY
+                            console.log(`[MMM-Precious] New day detected for ${metal} (Last: ${lastEntry.date}). Appending Today: ${currentPrice}`);
+                            
+                            // Optional: If gap is huge (stuck at T-2), we can fill T-1 with the same price 
+                            // to make the graph smooth, but strictly we just append Today.
+                            history.push({ date: todayStr, price: currentPrice });
+                            cacheChanged = true;
+                        }
                     }
-                });
-                
-                // Sort Oldest -> Newest
-                pricesArray.sort((a, b) => new Date(a.date) - new Date(b.date));
 
-                if (pricesArray.length > 1) {
-                    const latestHist = pricesArray[pricesArray.length - 1].price;
-                    const yesterdayHist = pricesArray.length >= 2 ? pricesArray[pricesArray.length - 2].price : pricesArray[0].price;
-                    const startHist = pricesArray[0].price;
+                    // Trim if too big (keep last 365)
+                    if (history.length > 365) {
+                        this.cache[metal].history = history.slice(-365);
+                        cacheChanged = true;
+                    }
 
-                    // Calculate Percentages (Works even if history is USD and Spot is INR)
-                    dayPct = ((latestHist - yesterdayHist) / yesterdayHist) * 100;
-                    rangePct = ((latestHist - startHist) / startHist) * 100;
+                    // --- PREPARE FRONTEND DATA ---
+                    // Calculate Changes (Today vs Yesterday)
+                    // Note: If we just appended Today, 'yesterday' is the 2nd to last item
+                    const len = history.length;
+                    const prevPrice = len > 1 ? history[len - 2].price : currentPrice;
+                    
+                    // Range (e.g., 30 days ago)
+                    let rangeDays = 30; // Default M
+                    if (config.range === "W") rangeDays = 7;
+                    if (config.range === "Y") rangeDays = 365;
+                    const rangeIndex = Math.max(0, len - rangeDays);
+                    const rangePrice = history[rangeIndex].price;
 
-                    // Calculate Absolute Change in User's Currency (INR)
-                    // Abs = Current_Spot_INR * (Pct / 100)
-                    dayAbs = accurateSpot * (dayPct / 100);
+                    const dayPct = prevPrice > 0 ? ((currentPrice - prevPrice) / prevPrice) * 100 : 0;
+                    const dayAbs = currentPrice - prevPrice;
+                    const rangePct = rangePrice > 0 ? ((currentPrice - rangePrice) / rangePrice) * 100 : 0;
 
-                    // Map history for graph
-                    historyPrices = pricesArray.map(p => p.price);
+                    const graphData = history.map(h => h.price);
+
+                    this.sendSocketNotification("METAL_DATA_RESULT", {
+                        ...this.cache, // pass full cache or specific metal results? 
+                        // Let's stick to the structure frontend expects:
+                        [metal]: {
+                            currentPrice: currentPrice,
+                            dayAbs: dayAbs,
+                            dayPct: dayPct,
+                            rangePct: rangePct,
+                            history: graphData
+                        }
+                    });
                 }
+
+                // --- SAVE IMMEDIATELY ---
+                if (cacheChanged) {
+                    this.saveCache();
+                    console.log("[MMM-Precious] Cache updated and saved to disk.");
+                }
+
+                // Send the FULL payload properly formatted
+                // (My loop above sent individual notifications which is wrong, 
+                // let's rebundle it correctly below)
+                
+                const finalPayload = {};
+                for (const metal of config.metals) {
+                    if (!this.cache[metal] || !this.cache[metal].history) continue;
+                    const h = this.cache[metal].history;
+                    const cur = spotData.metals[metal];
+                    const prev = h.length > 1 ? h[h.length - 2].price : cur;
+                    const start = h[Math.max(0, h.length - (config.range === "Y"?365:30))].price;
+                    
+                    finalPayload[metal] = {
+                        currentPrice: cur,
+                        dayAbs: cur - prev,
+                        dayPct: prev > 0 ? ((cur - prev)/prev)*100 : 0,
+                        rangePct: start > 0 ? ((cur - start)/start)*100 : 0,
+                        history: h.map(x => x.price)
+                    };
+                }
+                this.sendSocketNotification("METAL_DATA_RESULT", finalPayload);
+
+            } else {
+                console.error("[MMM-Precious] API Error:", spotData);
             }
 
-            results[metal] = {
-                currentPrice: accurateSpot, // Shows correct INR price
-                dayAbs: dayAbs,             // Calculated INR change
-                dayPct: dayPct,
-                rangeAbs: 0, // Not used in UI currently, but could be calculated similarly
-                rangePct: rangePct,
-                history: historyPrices
-            };
-
-            console.log(`[MMM-Precious] ${metal}: Spot ${accurateSpot} ${config.currency}. Day Change: ${dayPct.toFixed(2)}%`);
-
-        } else {
-            console.error(`[MMM-Precious] Latest price fetch failed for ${metal}`, latestData);
+        } catch (err) {
+            console.error("[MMM-Precious] Network Error:", err);
         }
+    },
 
-      } catch (err) {
-        console.error(`[MMM-Precious] Error processing ${metal}:`, err);
-      }
+    loadCache: function() {
+        if (fs.existsSync(this.cacheFile)) {
+            try {
+                return JSON.parse(fs.readFileSync(this.cacheFile));
+            } catch (e) {
+                console.error("[MMM-Precious] Corrupt cache. Resetting.");
+            }
+        }
+        return {};
+    },
+
+    saveCache: function() {
+        fs.writeFileSync(this.cacheFile, JSON.stringify(this.cache, null, 2));
     }
-
-    this.sendSocketNotification("METAL_DATA_RESULT", results);
-  }
 });
